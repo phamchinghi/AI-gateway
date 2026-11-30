@@ -1,0 +1,11 @@
+{
+  "_note": "id = slug model trên provider (OpenRouter: https://openrouter.ai/models). Giá USD / 1 triệu token. Chạy `npm run sync-models` để cập nhật giá thật từ OpenRouter.",
+  "models": [
+    { "id": "openai/gpt-5-nano",  "label": "GPT-5 nano",  "group": "OpenAI",    "in": 0.05, "out": 0.40 },
+    { "id": "openai/gpt-5-mini",  "label": "GPT-5 mini",  "group": "OpenAI",    "in": 0.25, "out": 2.00 },
+    { "id": "openai/gpt-5",       "label": "GPT-5",       "group": "OpenAI",    "in": 1.25, "out": 10.00 },
+    { "id": "anthropic/claude-haiku-4.5",  "label": "Claude Haiku 4.5",  "group": "Anthropic", "in": 1.00, "out": 5.00 },
+    { "id": "anthropic/claude-sonnet-4.5", "label": "Claude Sonnet 4.5", "group": "Anthropic", "in": 3.00, "out": 15.00 },
+    { "id": "anthropic/claude-opus-4.1",   "label": "Claude Opus 4.1",   "group": "Anthropic", "in": 15.00, "out": 75.00 }
+  ]
+}

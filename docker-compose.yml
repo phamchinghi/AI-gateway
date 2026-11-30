@@ -1,0 +1,22 @@
+# Chạy: docker compose up -d --build
+# Cần file .env (xem .env.example) và đổi domain trong deploy/Caddyfile.
+services:
+  app:
+    build: .
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      TRUST_PROXY: "true"
+    volumes:
+      - app-data:/app/data
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    ports: ["80:80", "443:443"]
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+    depends_on: [app]
+volumes:
+  app-data:
+  caddy-data:

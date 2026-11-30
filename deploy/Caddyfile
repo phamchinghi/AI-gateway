@@ -1,0 +1,12 @@
+# Đổi your-domain.example thành domain thật (A record trỏ về IP server).
+# Caddy tự lấy và gia hạn chứng chỉ HTTPS.
+your-domain.example {
+	encode zstd gzip
+	reverse_proxy app:3000 {
+		flush_interval -1      # đẩy SSE ngay, không buffer
+		transport http {
+			response_header_timeout 0
+			read_timeout 0
+		}
+	}
+}

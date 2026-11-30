@@ -1,0 +1,13 @@
+{
+  "name": "ai-gateway",
+  "version": "1.0.0",
+  "description": "Gateway web trung gian: nhận request từ user, gọi AI provider, trả kết quả. Không phụ thuộc thư viện ngoài.",
+  "private": true,
+  "type": "commonjs",
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test \"test/*.test.js\"",
+    "sync-models": "node scripts/sync-models.js"
+  }
+}

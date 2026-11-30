@@ -1,0 +1,7 @@
+body { font: 15px/1.5 system-ui, sans-serif; margin: 0; padding: 16px; background: #f6f6f4; color: #1d1d1b; }
+@media (prefers-color-scheme: dark) { body { background: #161615; color: #ececE8; } }
+main { max-width: 640px; margin: 0 auto; }
+button { padding: 9px 16px; border: 0; border-radius: 8px; background: #2f5fd0; color: #fff; font: inherit; cursor: pointer; }
+button:disabled { opacity: .5; }
+pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.muted { opacity: .7; font-size: 13px; }
