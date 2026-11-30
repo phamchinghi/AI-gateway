@@ -1,0 +1,19 @@
+# Extension "Continue" (VS Code). Đặt vào ~/.continue/config.yaml (hoặc thêm vào mục models).
+# Model do BẠN chọn: đổi dòng `model:` bất cứ lúc nào, hoặc thêm nhiều mục để chuyển trong dropdown.
+# Lấy id hợp lệ:  curl https://<domain>/v1/models -H "Authorization: Bearer <token>"
+name: Gateway
+version: 1.0.0
+schema: v1
+models:
+  - name: Gateway - model A
+    provider: openai
+    model: <model-id-ban-chon>
+    apiBase: https://<domain>/v1
+    apiKey: <token-cua-ban>
+    roles: [chat, edit, apply]
+  - name: Gateway - model B
+    provider: openai
+    model: <model-id-khac>
+    apiBase: https://<domain>/v1
+    apiKey: <token-cua-ban>
+    roles: [chat, edit, apply]

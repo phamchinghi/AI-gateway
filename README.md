@@ -10,11 +10,11 @@ Xác thực: `Authorization: Bearer <token>` (hoặc header `x-api-key`).
 |---|---|
 | `POST /v1/chat/completions` | Gọi AI. `stream:false` (mặc định) trả JSON khi xong; `stream:true` trả SSE; `async:true` trả `202 {id}` |
 | `GET /v1/jobs/{id}?offset=N` | Poll kết quả job async (chỉ nhận phần mới từ offset). `DELETE` để huỷ |
-| `GET /v1/models` | Danh sách model + giá |
+| `GET /v1/models` | Danh sách model + giá, lấy **trực tiếp từ provider** (cache 10 phút) |
 | `GET /v1/usage` | Chi tiêu tháng / trần |
 | `GET /healthz`, `/diag.html`, `/api/diag/*` | Kiểm tra mạng, không cần token, không gọi AI |
 
-Response có thêm `usage.cost` (USD). Lỗi dạng `{error:{message,type,code}}`: 401 token sai · 402 hết trần tháng · 429 rate limit · 502 provider lỗi.
+**Không có model nào được hard-code**: `model` là chuỗi do user chọn, chuyển nguyên văn lên provider (đổi model = đổi tham số, không cần sửa server). Response có thêm `usage.cost` (USD; `null` nếu provider không báo cost và không công bố giá). Lỗi dạng `{error:{message,type,code}}`: 401 token sai · 402 hết trần tháng · 429 rate limit · 502 provider lỗi.
 
 ## Chọn cách gọi theo môi trường proxy
 1. **Mặc định, sync** (`stream:false`): đơn giản nhất. Rủi ro: proxy cắt kết nối chờ > ~60s.
@@ -25,11 +25,12 @@ Server tự **huỷ job** (ngừng tốn tiền) khi client ngắt kết nối �
 
 Ví dụ (máy user):
 ```bash
-GW_URL=https://your-domain.example GW_TOKEN=xxx ./examples/client.sh "Xin chào" anthropic/claude-haiku-4.5
+curl $GW_URL/v1/models -H "Authorization: Bearer $GW_TOKEN"        # xem model có thể dùng
+GW_URL=https://your-domain.example GW_TOKEN=xxx ./examples/client.sh "Xin chào" <model-id>
 curl $GW_URL/v1/chat/completions -H "Authorization: Bearer $GW_TOKEN" -H 'Content-Type: application/json' \
-  -d '{"model":"openai/gpt-5-mini","messages":[{"role":"user","content":"Xin chào"}]}'
+  -d '{"model":"<model-id>","messages":[{"role":"user","content":"Xin chào"}]}'
 ```
-Python: `examples/client.py` (SDK `openai`). Hiện chỉ hỗ trợ message văn bản (chưa có ảnh/tool calls).
+Python: `examples/client.py` (SDK `openai`). **VS Code** (Cline, Roo Code, Continue…): xem `examples/vscode/README.md`. Chuyển tiếp thêm `temperature`, `top_p`, `stop`, `presence_penalty`, `frequency_penalty`, `seed`. Chưa hỗ trợ ảnh/tool calling.
 
 ## Thành phần
 | File | Vai trò |
@@ -38,14 +39,13 @@ Python: `examples/client.py` (SDK `openai`). Hiện chỉ hỗ trợ message vă
 | `lib/jobs.js` | Mỗi chat là 1 job nền gọi provider dạng stream, tính tiền |
 | `lib/usage.js` | Chi tiêu theo tháng + **trần tháng** |
 | `lib/auth.js`, `lib/ratelimit.js` | Token từng user, khoá IP sai token (20 lần/15 phút), rate limit/phút/user |
-| `models.json` | Model cho phép + giá (USD/1M token); model ngoài danh sách bị từ chối |
+| `lib/catalog.js` | Lấy danh sách model + giá từ provider (`GET {base}/models`), không hard-code |
 | `Dockerfile`, `docker-compose.yml`, `deploy/Caddyfile` | Triển khai + HTTPS tự động |
-| `test/` | 16 test với provider giả lập (không tốn tiền) |
+| `test/` | 20 test với provider giả lập (không tốn tiền) |
 
 ## Cài đặt & chạy
 ```bash
 cp .env.example .env     # điền API_TOKENS (openssl rand -hex 24) và PROVIDER_API_KEY
-npm run sync-models      # kiểm tra slug + giá thật trên OpenRouter (thêm --write để lưu)
 npm start
 npm test
 ```
@@ -61,6 +61,7 @@ Kiểm tra stream: `curl -N "https://<domain>/api/diag/sse?n=8"` (sự kiện đ
 Có trình duyệt thì mở `https://<domain>/diag.html` để đo thêm idle timeout 65 giây.
 
 ## Giới hạn hiện tại
-- Trần chi tiêu tính chung cho mọi user (chưa có quota riêng từng người).
+- Trần chi tiêu tính chung cho mọi user (chưa có quota riêng từng người). Request không biết giá (cost `null`) **không được cộng vào trần** – xem `unpriced` ở `GET /v1/usage`; muốn chặn model lạ, đặt `MODEL_ALLOW`.
+- `MODEL_ALLOW` (tuỳ chọn) giới hạn model theo tiền tố, mặc định trống = user tự chọn mọi model.
 - Server không log nội dung prompt; job chỉ giữ 10 phút trong RAM.
 - Gọi Anthropic trực tiếp (định dạng khác OpenAI) cần adapter riêng; OpenRouter có cả Claude lẫn GPT bằng 1 key. Chưa có endpoint kiểu `/v1/messages`.

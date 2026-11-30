@@ -5,7 +5,7 @@ const { startApp, ALICE, BOB } = require('./helpers');
 
 const post = (base, headers, p, body) => fetch(base + p, { method: 'POST', headers, body: JSON.stringify(body) });
 const msgs = [{ role: 'user', content: 'chào' }];
-const chat = (base, headers, extra = {}) => post(base, headers, '/v1/chat/completions', { model: 'test/model', messages: msgs, ...extra });
+const chat = (base, headers, extra = {}) => post(base, headers, '/v1/chat/completions', { model: 'any/model-a', messages: msgs, ...extra });
 
 test('xác thực: không token / token sai -> 401; token đúng -> /v1/models', async (t) => {
   const a = await startApp(); t.after(a.close);
@@ -13,7 +13,9 @@ test('xác thực: không token / token sai -> 401; token đúng -> /v1/models',
   assert.equal((await fetch(a.base + '/v1/models', { headers: { Authorization: 'Bearer sai' } })).status, 401);
   const r = await fetch(a.base + '/v1/models', { headers: ALICE });
   const j = await r.json();
-  assert.equal(j.data[0].id, 'test/model');
+  assert.deepEqual(j.data.map((m) => m.id), ['any/model-a', 'free/unpriced', 'other/model-b']);
+  assert.deepEqual(j.data[0].pricing_per_1m_tokens, { input: 1, output: 2 });
+  assert.equal(j.data[1].pricing_per_1m_tokens, null);
   assert.equal((await fetch(a.base + '/v1/models', { headers: { 'x-api-key': 'tok-alice-0123456789abcdef' } })).status, 200);
 });
 
@@ -76,7 +78,7 @@ test('async + polling theo offset (cho proxy hay cắt kết nối)', async (t) 
 test('client ngắt kết nối -> job bị huỷ sớm (không chạy hết, không tốn thêm tiền)', async (t) => {
   const a = await startApp({ upstream: { delayMs: 400, chunks: ['a', 'b', 'c', 'd', 'e'] } }); t.after(a.close);
   const ac = new AbortController();
-  const r = await fetch(a.base + '/v1/chat/completions', { method: 'POST', headers: ALICE, signal: ac.signal, body: JSON.stringify({ model: 'test/model', messages: msgs, stream: true }) });
+  const r = await fetch(a.base + '/v1/chat/completions', { method: 'POST', headers: ALICE, signal: ac.signal, body: JSON.stringify({ model: 'any/model-a', messages: msgs, stream: true }) });
   const rd = r.body.getReader();
   await rd.read();           // nhận byte đầu rồi ngắt
   ac.abort();
@@ -87,11 +89,12 @@ test('client ngắt kết nối -> job bị huỷ sớm (không chạy hết, kh
 test('validate: model lạ, input quá dài, tin cuối không phải user, content dạng ảnh', async (t) => {
   const a = await startApp(); t.after(a.close);
   const code = async (b) => (await post(a.base, ALICE, '/v1/chat/completions', b)).status;
-  assert.equal(await code({ model: 'x/y', messages: msgs }), 400);
-  assert.equal(await code({ model: 'test/model', messages: [{ role: 'user', content: 'a'.repeat(1001) }] }), 413);
-  assert.equal(await code({ model: 'test/model', messages: [{ role: 'assistant', content: 'a' }] }), 400);
-  assert.equal(await code({ model: 'test/model', messages: [{ role: 'user', content: [{ type: 'image_url', image_url: {} }] }] }), 400);
-  assert.equal(await code({ model: 'test/model', messages: [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }] }), 200);
+  assert.equal(await code({ messages: msgs }), 400);
+  assert.equal(await code({ model: 'bad model!;', messages: msgs }), 400);
+  assert.equal(await code({ model: 'any/model-a', messages: [{ role: 'user', content: 'a'.repeat(1001) }] }), 413);
+  assert.equal(await code({ model: 'any/model-a', messages: [{ role: 'assistant', content: 'a' }] }), 400);
+  assert.equal(await code({ model: 'any/model-a', messages: [{ role: 'user', content: [{ type: 'image_url', image_url: {} }] }] }), 400);
+  assert.equal(await code({ model: 'any/model-a', messages: [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }] }), 200);
 });
 
 test('trần chi tiêu tháng: vượt trần -> 402', async (t) => {
@@ -127,4 +130,40 @@ test('diag: không cần token; không phục vụ file ngoài danh sách', asyn
   assert.equal((await fetch(a.base + '/server.js')).status, 404);
   assert.equal((await fetch(a.base + '/..%2fserver.js')).status, 404);
   assert.equal((await fetch(a.base + '/healthz')).status, 200);
+});
+
+test('không hard-code model: model bất kỳ được chuyển nguyên văn lên provider', async (t) => {
+  const a = await startApp(); t.after(a.close);
+  for (const id of ['anthropic/claude-whatever-9', 'gpt-x:free', 'vendor/model@2025+beta']) {
+    assert.equal((await post(a.base, ALICE, '/v1/chat/completions', { model: id, messages: msgs })).status, 200);
+  }
+  assert.deepEqual(a.upstream.seen.map((s) => s.body.model), ['anthropic/claude-whatever-9', 'gpt-x:free', 'vendor/model@2025+beta']);
+});
+
+test('MODEL_ALLOW (tuỳ chọn): chỉ cho model khớp tiền tố; /v1/models cũng lọc', async (t) => {
+  const a = await startApp({ cfg: { modelAllow: ['any/*', 'exact/one'] } }); t.after(a.close);
+  assert.equal((await post(a.base, ALICE, '/v1/chat/completions', { model: 'any/zzz', messages: msgs })).status, 200);
+  assert.equal((await post(a.base, ALICE, '/v1/chat/completions', { model: 'other/model-b', messages: msgs })).status, 403);
+  const j = await (await fetch(a.base + '/v1/models', { headers: ALICE })).json();
+  assert.deepEqual(j.data.map((m) => m.id), ['any/model-a']);
+});
+
+test('tham số sampling được chuyển tiếp; tham số lạ thì không', async (t) => {
+  const a = await startApp(); t.after(a.close);
+  await (await chat(a.base, ALICE, { temperature: 0.2, top_p: 0.9, stop: ['x'], tools: [{}], foo: 1 })).json();
+  const b = a.upstream.seen[0].body;
+  assert.equal(b.temperature, 0.2); assert.equal(b.top_p, 0.9); assert.deepEqual(b.stop, ['x']);
+  assert.equal(b.tools, undefined); assert.equal(b.foo, undefined);
+});
+
+test('cost: provider không báo -> tính theo giá công bố; model không có giá -> null và không cộng vào trần', async (t) => {
+  const a = await startApp({ upstream: { withCost: false } }); t.after(a.close);
+  // any/model-a: $1/$2 per 1M; 100 in + 50 out => 0.0002
+  const j1 = await (await post(a.base, ALICE, '/v1/chat/completions', { model: 'any/model-a', messages: msgs })).json();
+  assert.ok(Math.abs(j1.usage.cost - 0.0002) < 1e-9);
+  const j2 = await (await post(a.base, ALICE, '/v1/chat/completions', { model: 'free/unpriced', messages: msgs })).json();
+  assert.equal(j2.usage.cost, null);
+  const snap = a.usage.snapshot();
+  assert.equal(snap.unpriced, 1);
+  assert.ok(Math.abs(snap.spent - 0.0002) < 1e-9);
 });

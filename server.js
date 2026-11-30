@@ -2,7 +2,8 @@
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
-const { loadDotEnv, load, loadModels } = require('./lib/config');
+const { loadDotEnv, load } = require('./lib/config');
+const { ModelCatalog } = require('./lib/catalog');
 const auth = require('./lib/auth');
 const { RateLimiter } = require('./lib/ratelimit');
 const { UsageTracker } = require('./lib/usage');
@@ -13,8 +14,9 @@ const DIAG_CSP = "default-src 'self'; style-src 'self'; script-src 'self'; frame
 const BODY_LIMIT = 1024 * 1024;
 const DIAG_FILES = { '/diag.html': 'text/html; charset=utf-8', '/diag.js': 'text/javascript; charset=utf-8', '/diag.css': 'text/css; charset=utf-8' };
 
-function createApp(cfg, models, { logger } = {}) {
+function createApp(cfg, { logger, catalog: injected } = {}) {
   const log = logger || ((ev, f) => console.log(JSON.stringify({ t: new Date().toISOString(), ev, ...f })));
+  const catalog = injected || new ModelCatalog(cfg, log);
   const usage = new UsageTracker(cfg.dataDir, cfg.monthlyCapUsd);
   const jobs = new JobManager({ cfg, usage, log });
   const chatLimiter = new RateLimiter(cfg.ratePerMin, 60000);
@@ -22,7 +24,6 @@ function createApp(cfg, models, { logger } = {}) {
   const diagLimiter = new RateLimiter(6, 60000);
   const sweeper = setInterval(() => { chatLimiter.sweep(); badAuth.sweep(); diagLimiter.sweep(); }, 60000);
   sweeper.unref();
-  const modelById = new Map(models.map((m) => [m.id, m]));
 
   const clientIp = (req) => {
     if (cfg.trustProxy) {
@@ -77,11 +78,16 @@ function createApp(cfg, models, { logger } = {}) {
   }
 
   // ---------- Chat ----------
+  const MODEL_RE = /^[A-Za-z0-9][A-Za-z0-9._:@+\/-]{0,127}$/;
+  const EXTRA_KEYS = ['temperature', 'top_p', 'stop', 'presence_penalty', 'frequency_penalty', 'seed'];
+  const allowed = (id) => !cfg.modelAllow.length || cfg.modelAllow.some((p) => (p.endsWith('*') ? id.startsWith(p.slice(0, -1)) : id === p));
+
   function validateChat(body) {
-    const model = modelById.get(body.model);
-    if (!model) return { err: [400, `Model không hợp lệ. Xem GET /v1/models`, 'model_not_found'] };
+    if (typeof body.model !== 'string' || !body.model) return { err: [400, 'Thiếu "model". Xem GET /v1/models', 'invalid_request'] };
+    if (!MODEL_RE.test(body.model)) return { err: [400, 'Tên model không hợp lệ', 'model_not_found'] };
+    if (!allowed(body.model)) return { err: [403, 'Model không nằm trong danh sách cho phép (MODEL_ALLOW)', 'model_not_allowed'] };
     const msgs = Array.isArray(body.messages) ? body.messages : [];
-    if (!msgs.length || msgs.length > 200) return { err: [400, 'messages không hợp lệ', 'invalid_request'] };
+    if (!msgs.length || msgs.length > 500) return { err: [400, 'messages không hợp lệ', 'invalid_request'] };
     const clean = []; let chars = 0;
     for (const m of msgs) {
       const role = m && m.role === 'developer' ? 'system' : m && m.role;
@@ -94,7 +100,9 @@ function createApp(cfg, models, { logger } = {}) {
     if (clean[clean.length - 1].role !== 'user') return { err: [400, 'Tin cuối phải là của user', 'invalid_request'] };
     if (chars > cfg.maxInputChars) return { err: [413, `Input quá dài (${chars} > ${cfg.maxInputChars} ký tự)`, 'context_length_exceeded'] };
     const maxTokens = Math.min(cfg.maxOutputTokens, parseInt(body.max_tokens ?? body.max_completion_tokens, 10) || cfg.maxOutputTokens);
-    return { model, clean, maxTokens, chars };
+    const extra = {};
+    for (const k of EXTRA_KEYS) if (body[k] !== undefined && body[k] !== null) extra[k] = body[k];
+    return { modelId: body.model, clean, maxTokens, chars, extra };
   }
 
   const onDone = (job, fn) => {
@@ -112,8 +120,9 @@ function createApp(cfg, models, { logger } = {}) {
     const v = validateChat(body);
     if (v.err) return fail(res, ...v.err);
     const isAsync = url.searchParams.get('async') === '1' || body.async === true;
-    const job = jobs.create({ sid: owner, model: v.model, messages: v.clean, maxTokens: v.maxTokens });
-    log('chat_start', { id: job.id, user: owner, model: v.model.id, chars: v.chars, mode: isAsync ? 'async' : body.stream ? 'stream' : 'sync' });
+    const model = await catalog.price(v.modelId);
+    const job = jobs.create({ sid: owner, model, messages: v.clean, maxTokens: v.maxTokens, extra: v.extra });
+    log('chat_start', { id: job.id, user: owner, model: model.id, priced: model.known, chars: v.chars, mode: isAsync ? 'async' : body.stream ? 'stream' : 'sync' });
     const cid = `chatcmpl-${job.id}`, created = Math.floor(Date.now() / 1000);
 
     if (isAsync) return send(res, 202, { id: job.id, status: 'running', poll: `/v1/jobs/${job.id}?offset=0` });
@@ -124,7 +133,7 @@ function createApp(cfg, models, { logger } = {}) {
     if (body.stream) {
       res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-cache, no-transform', Connection: 'keep-alive', 'X-Accel-Buffering': 'no', ...SEC });
       res.write(`: ${' '.repeat(2048)}\n\n`); // ép proxy buffer nhỏ flush ngay
-      const chunk = (delta, finish, extra) => res.write(`data: ${JSON.stringify({ id: cid, object: 'chat.completion.chunk', created, model: v.model.id, choices: [{ index: 0, delta, finish_reason: finish || null }], ...extra })}\n\n`);
+      const chunk = (delta, finish, extra) => res.write(`data: ${JSON.stringify({ id: cid, object: 'chat.completion.chunk', created, model: model.id, choices: [{ index: 0, delta, finish_reason: finish || null }], ...extra })}\n\n`);
       chunk({ role: 'assistant', content: '' });
       let off = 0;
       const hb = setInterval(() => res.write(': ping\n\n'), 10000);
@@ -146,7 +155,7 @@ function createApp(cfg, models, { logger } = {}) {
       if (res.writableEnded || res.destroyed) return;
       if (job.error && !job.text) return fail(res, 502, job.error, 'upstream_error');
       send(res, 200, {
-        id: cid, object: 'chat.completion', created, model: v.model.id,
+        id: cid, object: 'chat.completion', created, model: model.id,
         choices: [{ index: 0, message: { role: 'assistant', content: job.text }, finish_reason: job.error ? 'length' : 'stop' }],
         usage: { prompt_tokens: job.usage.prompt_tokens, completion_tokens: job.usage.completion_tokens, total_tokens: job.usage.prompt_tokens + job.usage.completion_tokens, cost: job.cost },
       });
@@ -208,7 +217,8 @@ function createApp(cfg, models, { logger } = {}) {
         const owner = authenticate(req, res);
         if (!owner) return;
         if (p === '/v1/models' && req.method === 'GET') {
-          return send(res, 200, { object: 'list', data: models.map((m) => ({ id: m.id, object: 'model', owned_by: m.group, pricing_per_1m_tokens: { input: m.in, output: m.out } })) });
+          const list = (await catalog.list()).filter((m) => allowed(m.id));
+          return send(res, 200, { object: 'list', data: list.map((m) => ({ id: m.id, object: 'model', name: m.name, context_length: m.context_length, pricing_per_1m_tokens: m.in === null ? null : { input: m.in, output: m.out } })) });
         }
         if (p === '/v1/usage' && req.method === 'GET') return send(res, 200, usage.snapshot());
         if (p === '/v1/chat/completions' && req.method === 'POST') return await chatCompletions(req, res, owner, url);
@@ -232,7 +242,7 @@ function createApp(cfg, models, { logger } = {}) {
   const server = http.createServer(handler);
   server.requestTimeout = 0; server.headersTimeout = 20000; server.keepAliveTimeout = 65000;
   server.on('close', () => { clearInterval(sweeper); clearInterval(jobs.timer); });
-  return { server, usage, jobs };
+  return { server, usage, jobs, catalog };
 }
 
 module.exports = { createApp };
@@ -240,10 +250,9 @@ module.exports = { createApp };
 if (require.main === module) {
   loadDotEnv(path.join(__dirname, '.env'));
   const cfg = load();
-  const models = loadModels(cfg.modelsFile);
-  const { server } = createApp(cfg, models);
+  const { server } = createApp(cfg);
   server.listen(cfg.port, () => {
-    console.log(JSON.stringify({ t: new Date().toISOString(), ev: 'listening', port: cfg.port, models: models.length, users: cfg.tokens.length, capUsd: cfg.monthlyCapUsd }));
+    console.log(JSON.stringify({ t: new Date().toISOString(), ev: 'listening', port: cfg.port, users: cfg.tokens.length, capUsd: cfg.monthlyCapUsd }));
     for (const w of cfg.warnings) console.warn('CẢNH BÁO:', w);
   });
   const stop = () => server.close(() => process.exit(0));
